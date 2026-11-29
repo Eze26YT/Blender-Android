@@ -80,6 +80,9 @@ jobs:
           free -h
           df -h /
           echo "=== BUILD FULL ==="
+          # The upstream env.sh clears ANDROID_HOME and defaults to $HOME/android-sdk.
+          # Link the SDK installed by sdkmanager to that expected location.
+          ln -sfn "$ANDROID_HOME" "$HOME/android-sdk"
           python3 build_files/android/build.py full --clean 2>&1 | tee ../blender-android-full-build.log
           echo "=== APK OUTPUT ==="
           ls -lh ../blender_build_android/android_apk_stage_full/blender-full.apk
