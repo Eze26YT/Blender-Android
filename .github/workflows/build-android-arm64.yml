@@ -73,7 +73,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cd ../build_android_release
+          cd ../build_android_arm64_release
           ninja -j2 gradle_assemble 2>&1 | tee ../gradle-assemble.log
           echo "=== APK OUTPUTS ==="
           find . -type f -name '*.apk' -print
@@ -83,7 +83,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Blender-Android-ARM64-APK
-          path: build_android_release/**/*.apk
+          path: build_android_arm64_release/**/*.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -96,4 +96,4 @@ jobs:
           echo "=== FINAL MEMORY ==="
           free -h
           echo "=== APK FILES ==="
-          find build_android_release -type f -name '*.apk' -exec ls -lh {} \; 2>/dev/null || true
+          find build_android_arm64_release -type f -name '*.apk' -exec ls -lh {} \; 2>/dev/null || true
