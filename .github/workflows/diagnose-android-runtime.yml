@@ -1,0 +1,108 @@
+name: Diagnose Blender Android Runtime and Manifest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download successful Full APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Blender-Android-Full-Mali
+          repository: Eze26YT/Blender-Android
+          run-id: 46313992606
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+
+      - name: Inspect APK manifest and Python runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find artifact -type f -name '*.apk' -print -quit)"
+          mkdir -p extracted runtime
+          unzip -q "$APK" -d extracted
+          RUNTIME="extracted/assets/blender_runtime.zip"
+          {
+            echo "=== APK IDENTITY ==="
+            sha256sum "$APK"
+            ls -lh "$APK" "$RUNTIME"
+            echo
+            echo "=== MANIFEST DECODING TOOLS ==="
+            find /usr/local/lib/android/sdk -type f \( -name aapt -o -name aapt2 -o -name apkanalyzer \) 2>/dev/null | head -30
+            AAPT="$(find /usr/local/lib/android/sdk/build-tools -type f -name aapt -print -quit 2>/dev/null || true)"
+            if [ -n "$AAPT" ]; then "$AAPT" dump badging "$APK" | head -80; fi
+            APKANALYZER="$(find /usr/local/lib/android/sdk -type f -name apkanalyzer -print -quit 2>/dev/null || true)"
+            if [ -n "$APKANALYZER" ]; then
+              "$APKANALYZER" manifest application-id "$APK" || true
+              "$APKANALYZER" manifest min-sdk "$APK" || true
+              "$APKANALYZER" manifest target-sdk "$APK" || true
+            fi
+            echo
+            echo "=== RUNTIME ZIP TOP-LEVEL ==="
+            python3 - "$RUNTIME" <<'PY'
+          import sys, zipfile, collections
+          p=sys.argv[1]
+          z=zipfile.ZipFile(p)
+          names=z.namelist()
+          print("entries:",len(names))
+          roots=collections.Counter(n.split('/')[0] for n in names if n)
+          for k,v in roots.most_common(100): print(f"{k}: {v}")
+          print("--- likely config/runtime files ---")
+          keys=('pyvenv.cfg','._pth','.pth','site.py','sysconfig','config.c','python3.13','encodings/__init__.py','sitecustomize','usercustomize','os.py','zipimport.py','lib-dynload','python._pth')
+          for n in names:
+              low=n.lower()
+              if any(k.lower() in low for k in keys):
+                  info=z.getinfo(n)
+                  print(f"{n} [{info.file_size} bytes]")
+          PY
+            echo
+            echo "=== PYTHON IMPORT/CONFIG TEXT FILES ==="
+            python3 - "$RUNTIME" <<'PY'
+          import sys,zipfile
+          z=zipfile.ZipFile(sys.argv[1])
+          terms=('sys.path','PYTHONHOME','PYTHONPATH','platlibdir','EXT_SUFFIX','SOABI','site-packages','lib-dynload','darwin','aarch64-linux-android','python3.13')
+          for n in z.namelist():
+              low=n.lower()
+              if not (low.endswith(('.cfg','.pth','.txt','.ini','.py','.json')) or low.endswith('.h')): continue
+              try:
+                  b=z.read(n)
+                  if len(b)>400000: continue
+                  s=b.decode('utf-8','replace')
+              except: continue
+              hits=[t for t in terms if t.lower() in s.lower()]
+              if hits:
+                  print(f"--- {n} ({len(b)} bytes), matches={','.join(hits)}")
+                  lines=s.splitlines()
+                  shown=0
+                  for i,line in enumerate(lines):
+                      if any(t.lower() in line.lower() for t in terms):
+                          print(f"{i+1}: {line[:300]}")
+                          shown+=1
+                          if shown>=30: break
+          PY
+            echo
+            echo "=== DARWIN MODULES INSIDE RUNTIME ZIP ==="
+            python3 - "$RUNTIME" <<'PY'
+          import sys,zipfile
+          z=zipfile.ZipFile(sys.argv[1])
+          for n in z.namelist():
+              if 'darwin' in n.lower() or 'OpenImageIO' in n or 'MaterialX' in n:
+                  print(n)
+          PY
+            echo
+            echo "=== APK MANIFEST RAW STRINGS ==="
+            strings extracted/AndroidManifest.xml | grep -iE 'package|sdk|version|blender|activity|extractNativeLibs|uses-feature' | head -100 || true
+          } | tee runtime-diagnostic.txt
+
+      - name: Upload runtime diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-Runtime-Diagnostic
+          path: runtime-diagnostic.txt
+          retention-days: 14
