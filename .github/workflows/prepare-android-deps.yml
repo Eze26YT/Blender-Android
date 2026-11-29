@@ -1,0 +1,59 @@
+name: Prepare Blender Android Dependencies
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Download official Android dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Show starting capacity
+        shell: bash
+        run: |
+          echo "=== STARTING DISK ==="
+          df -h /
+          echo "=== STARTING MEMORY ==="
+          free -h
+
+      - name: Install Git LFS
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-lfs
+          git lfs install
+
+      - name: Clone official Blender Android branch
+        shell: bash
+        run: |
+          git clone --depth 1 --single-branch --branch android https://projects.blender.org/blender/blender.git blender-src
+          echo "=== SOURCE REVISION ==="
+          git -C blender-src log -1 --oneline
+          echo "=== SOURCE SIZE BEFORE UPDATE ==="
+          du -sh blender-src
+          df -h /
+
+      - name: Fetch official Android dependencies
+        shell: bash
+        working-directory: blender-src
+        run: |
+          set -o pipefail
+          make update 2>&1 | tee ../make-update.log
+
+      - name: Report dependency and disk usage
+        if: always()
+        shell: bash
+        run: |
+          echo "=== DISK AFTER DEPENDENCY PREPARATION ==="
+          df -h /
+          echo "=== BLENDER SOURCE TREE SIZE ==="
+          du -sh blender-src 2>/dev/null || true
+          echo "=== LARGEST SOURCE DIRECTORIES ==="
+          du -h -d 2 blender-src 2>/dev/null | sort -h | tail -n 25 || true
+          echo "=== MEMORY ==="
+          free -h
+          echo "Dependency preparation workflow finished. This job does not compile Blender or create an APK."
