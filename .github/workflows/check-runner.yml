@@ -1,0 +1,51 @@
+name: Check Android Build Runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect runner capacity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Show runner resources
+        shell: bash
+        run: |
+          echo "=== SYSTEM ==="
+          uname -a
+          echo "=== CPU ==="
+          nproc
+          lscpu | grep -E 'Model name|Architecture|CPU\(s\)|Thread|Core|Socket' || true
+          echo "=== MEMORY ==="
+          free -h
+          echo "=== DISK BEFORE ==="
+          df -h /
+          df -h "$GITHUB_WORKSPACE"
+          echo "=== TOOL VERSIONS ==="
+          git --version
+          cmake --version | head -n 1
+          ninja --version || true
+          java -version 2>&1 | head -n 3 || true
+
+      - name: Test access to official Blender Android branch
+        shell: bash
+        run: |
+          git clone --depth 1 --single-branch --branch android https://projects.blender.org/blender/blender.git blender-src
+          echo "=== CHECKED OUT REVISION ==="
+          git -C blender-src log -1 --oneline
+          echo "=== SOURCE SIZE ==="
+          du -sh blender-src
+          echo "=== DISK AFTER SOURCE CHECKOUT ==="
+          df -h /
+
+      - name: Capacity summary
+        if: always()
+        shell: bash
+        run: |
+          echo "Runner inspection finished. Review CPU, RAM, free disk, and source checkout size before attempting dependency downloads or compilation."
+          df -h /
+          free -h
