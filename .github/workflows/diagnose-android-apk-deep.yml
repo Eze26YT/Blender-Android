@@ -1,0 +1,85 @@
+name: Diagnose Blender Android APK - Deep
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download successful Full APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Blender-Android-Full-Mali
+          repository: Eze26YT/Blender-Android
+          run-id: 46313992606
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+
+      - name: Deep inspect ELF files and APK layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find artifact -type f -name '*.apk' -print -quit)"
+          mkdir extracted
+          unzip -q "$APK" -d extracted
+          LIBDIR="extracted/lib/arm64-v8a"
+          {
+            echo "=== APK MANIFEST / SDK / FEATURES ==="
+            ls -lh "$APK"
+            find extracted -maxdepth 3 -type f | sort | head -100
+            echo
+            echo "=== ABI FOLDERS ==="
+            find extracted/lib -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
+            echo
+            echo "=== ELF ARCHITECTURE SUMMARY ==="
+            for so in "$LIBDIR"/*.so; do
+              [ -f "$so" ] || continue
+              arch="$(readelf -h "$so" 2>/dev/null | awk -F: '/Machine:/{gsub(/^[ \t]+/,"",$2);print $2;exit}')"
+              class="$(readelf -h "$so" 2>/dev/null | awk -F: '/Class:/{gsub(/^[ \t]+/,"",$2);print $2;exit}')"
+              printf '%-48s | %-18s | %s\n' "$(basename "$so")" "$arch" "$class"
+            done
+            echo
+            echo "=== DARWIN-NAMED MODULE DETAILS ==="
+            for so in "$LIBDIR"/*darwin*.so; do
+              [ -f "$so" ] || continue
+              echo "--- $so"
+              file "$so"
+              readelf -h "$so" | grep -E 'Class:|Data:|Machine:|Type:'
+              readelf -d "$so" | grep -E 'NEEDED|SONAME|RPATH|RUNPATH' || true
+              readelf -Ws "$so" | grep -E 'UND.*(__hash_memory|PyInit_|_Py|Py[A-Z])' | head -30 || true
+            done
+            echo
+            echo "=== ALL SHARED LIBRARY NEEDED ENTRIES ==="
+            for so in "$LIBDIR"/*.so; do
+              [ -f "$so" ] || continue
+              deps="$(readelf -d "$so" 2>/dev/null | sed -nE 's/.*Shared library: \[(.*)\].*/\1/p' | paste -sd, -)"
+              [ -n "$deps" ] && printf '%s -> %s\n' "$(basename "$so")" "$deps"
+            done
+            echo
+            echo "=== libc++ DIRECT DEPENDENCY COUNTS ==="
+            grep -R -l 'libc++_shared.so' /dev/null 2>/dev/null || true
+            for so in "$LIBDIR"/*.so; do
+              readelf -d "$so" 2>/dev/null | grep -q 'libc++_shared.so' && echo "$(basename "$so")"
+            done
+            echo
+            echo "=== BLENDER ELF LOAD SEGMENTS ==="
+            readelf -lW "$LIBDIR/libblender.so" | grep -E 'LOAD|GNU_RELRO|GNU_STACK'
+            echo
+            echo "=== LIBBLENDER DYNAMIC FLAGS ==="
+            readelf -d "$LIBDIR/libblender.so" | grep -E 'FLAGS|SONAME|RPATH|RUNPATH|NEEDED'
+            echo
+            echo "=== FILES WITH DARWIN IN NAME ==="
+            find "$LIBDIR" -maxdepth 1 -type f -iname '*darwin*' -printf '%f %s bytes\n'
+          } | tee deep-diagnostic.txt
+
+      - name: Upload deep diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-Deep-Diagnostic
+          path: deep-diagnostic.txt
+          retention-days: 14
