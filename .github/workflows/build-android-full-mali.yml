@@ -75,6 +75,41 @@ jobs:
           git -C lib/android_arm64 lfs install --local
           git -C lib/android_arm64 lfs pull
 
+      - name: Fix Android Python extension suffixes
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          script = Path("build_files/android/apk/package.sh")
+          source = script.read_text()
+          marker = 'cp -R "$LIBDIR/python/lib/python3.13" "$PAYLOAD/python/lib/python3.13"\n'
+          patch = marker + r'''# Android Python must recognize extension modules by its configured SOABI.
+          # The cross-built payload incorrectly labels some ARM64 ELF modules as Darwin.
+          PY_ANDROID_SUFFIX="cpython-313-aarch64-linux-android.so"
+          PY_DARWIN_SUFFIX="cpython-313-darwin.so"
+          renamed=0
+          while IFS= read -r -d '' module; do
+            target="${module%$PY_DARWIN_SUFFIX}$PY_ANDROID_SUFFIX"
+            mv "$module" "$target"
+            renamed=$((renamed + 1))
+          done < <(find "$PAYLOAD/python/lib/python3.13" -type f -name "*$PY_DARWIN_SUFFIX" -print0)
+          echo "[apk] corrected $renamed Python extension filenames from Darwin to Android ABI"
+          if [ "$renamed" -eq 0 ]; then
+            echo "[apk] ERROR: expected Darwin-suffixed extension modules but found none" >&2
+            exit 1
+          fi
+          '''
+          if marker not in source:
+              raise SystemExit("Could not find insertion point in package.sh; aborting without modifying it.")
+          if "PY_ANDROID_SUFFIX=" in source:
+              raise SystemExit("Suffix correction already exists; refusing duplicate patch.")
+          script.write_text(source.replace(marker, patch, 1))
+          print("Patched package.sh at Python runtime copy step.")
+          PY
+          grep -n -A16 -B2 'PY_ANDROID_SUFFIX' build_files/android/apk/package.sh
+
       - name: Compile and package Full APK
         working-directory: blender-src
         shell: bash
