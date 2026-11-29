@@ -1,0 +1,99 @@
+name: Build Blender Android ARM64 Full (Mali optimized)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Full Blender for Android with Mali fixes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_NDK_VERSION: 30.0.14904198-beta1
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - name: Checkout this project
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-18 cmake ninja-build patchelf zip unzip git-lfs python3 python3-pip curl patch pkg-config
+          git lfs install
+
+      - name: Configure Java and Android SDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android NDK and SDK packages
+        shell: bash
+        run: |
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;${ANDROID_NDK_VERSION}" "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+          test -f "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
+
+      - name: Clone Mali-compatible Blender Android source
+        shell: bash
+        run: |
+          GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --single-branch --branch android https://github.com/simfeo/blender.git blender-src
+          cd blender-src
+          git config lfs.url https://projects.blender.org/blender/blender.git/info/lfs
+          git config --local credential.https://projects.blender.org.helper '!f() { echo username=; echo password=; }; f'
+          git lfs install --local
+          git lfs pull
+          echo "=== SOURCE COMMIT ==="
+          git log -1 --oneline
+
+      - name: Fetch Blender prebuilt dependencies
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -c submodule.lib/linux_x64.update=checkout submodule update --init lib/linux_x64
+          git submodule update --init lib/android_arm64
+          git -C lib/linux_x64 lfs install --local
+          git -C lib/linux_x64 lfs pull
+          git -C lib/android_arm64 lfs install --local
+          git -C lib/android_arm64 lfs pull
+
+      - name: Compile and package Full APK
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== BUILD HOST ==="
+          free -h
+          df -h /
+          echo "=== BUILD FULL ==="
+          python3 build_files/android/build.py full --clean 2>&1 | tee ../blender-android-full-build.log
+          echo "=== APK OUTPUT ==="
+          ls -lh ../blender_build_android/android_apk_stage_full/blender-full.apk
+          sha256sum ../blender_build_android/android_apk_stage_full/blender-full.apk
+
+      - name: Upload Full APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-Full-Mali
+          path: blender_build_android/android_apk_stage_full/blender-full.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-Full-Build-Log
+          path: blender-android-full-build.log
+          if-no-files-found: ignore
+          retention-days: 14
