@@ -1,0 +1,88 @@
+name: Diagnose Blender Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the successful Full APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Blender-Android-Full-Mali
+          repository: Eze26YT/Blender-Android
+          run-id: 46313992606
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+
+      - name: Inspect APK native libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find artifact -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          mkdir extracted
+          unzip -q "$APK" -d extracted
+          LIBDIR="extracted/lib/arm64-v8a"
+          test -f "$LIBDIR/libblender.so"
+
+          {
+            echo "=== APK ==="
+            ls -lh "$APK"
+            sha256sum "$APK"
+            echo
+            echo "=== NATIVE LIBRARY COUNT ==="
+            find "$LIBDIR" -maxdepth 1 -type f -name '*.so' | wc -l
+            echo
+            echo "=== ELF HEADER: libblender.so ==="
+            readelf -h "$LIBDIR/libblender.so"
+            echo
+            echo "=== PROGRAM HEADERS / LOAD ALIGNMENT ==="
+            readelf -l "$LIBDIR/libblender.so" | grep -E 'LOAD|Align'
+            echo
+            echo "=== libblender.so NEEDED ==="
+            readelf -d "$LIBDIR/libblender.so" | grep NEEDED || true
+            echo
+            echo "=== NEEDED LIBRARIES NOT BUNDLED (SYSTEM LIBS EXCLUDED) ==="
+            missing=0
+            for so in "$LIBDIR"/*.so; do
+              [ -f "$so" ] || continue
+              while IFS= read -r need; do
+                case "$need" in
+                  libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libGLESv1_CM.so|libGLESv2.so|libGLESv3.so|libEGL.so|libvulkan.so|libOpenSLES.so|libaaudio.so|libjnigraphics.so|libz.so|libc++_shared.so|libmediandk.so|libcamera2ndk.so|libnativewindow.so|libsync.so|libui.so|libutils.so|libbinder_ndk.so|libhardware.so|libcutils.so|libandroid_runtime.so|libbase.so|libneuralnetworks.so|libicu*.so|libGLES*.so) continue ;;
+                esac
+                if [ ! -f "$LIBDIR/$need" ]; then
+                  echo "$(basename "$so") -> MISSING $need"
+                  missing=$((missing+1))
+                fi
+              done < <(readelf -d "$so" 2>/dev/null | sed -nE 's/.*Shared library: \[(.*)\].*/\1/p')
+            done
+            echo "Missing dependency references: $missing"
+            echo
+            echo "=== libc++ __hash_memory SYMBOL CHECK ==="
+            if [ -f "$LIBDIR/libc++_shared.so" ]; then
+              readelf -Ws "$LIBDIR/libc++_shared.so" | grep -E '__hash_memory' || true
+            else
+              echo "libc++_shared.so NOT FOUND"
+            fi
+            echo
+            echo "=== REFERENCES TO __hash_memory IN ALL LIBRARIES ==="
+            for so in "$LIBDIR"/*.so; do
+              readelf -Ws "$so" 2>/dev/null | grep '__hash_memory' | sed "s#^#$(basename "$so"): #" || true
+            done
+            echo
+            echo "=== ALL LIBRARY FILES ==="
+            ls -lh "$LIBDIR"
+          } | tee native-diagnostic.txt
+
+      - name: Upload diagnostic report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-Native-Diagnostic
+          path: native-diagnostic.txt
+          retention-days: 14
