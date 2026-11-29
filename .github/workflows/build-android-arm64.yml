@@ -1,0 +1,99 @@
+name: Build Blender Android ARM64 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compile Blender and package APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - name: Install build tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-lfs ninja-build ccache openjdk-21-jdk
+          git lfs install
+
+      - name: Configure Java and Android NDK
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" >> "$GITHUB_ENV"
+          echo "=== ANDROID SDK ==="
+          ls -la "$ANDROID_HOME" || true
+          echo "=== INSTALLED NDK VERSIONS ==="
+          ls -la "$ANDROID_HOME/ndk" || true
+          NDK_PATH="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$NDK_PATH" ]; then
+            echo "No Android NDK found in the runner SDK."
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_PATH"
+          java -version
+          ninja --version
+          df -h /
+
+      - name: Clone official Blender Android branch
+        shell: bash
+        run: |
+          git clone --depth 1 --single-branch --branch android https://projects.blender.org/blender/blender.git blender-src
+          git -C blender-src log -1 --oneline
+
+      - name: Prepare official dependencies
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -o pipefail
+          make update 2>&1 | tee ../make-update.log
+
+      - name: Configure and compile Blender for Android ARM64
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== DISK BEFORE BUILD ==="
+          df -h /
+          echo "=== MEMORY BEFORE BUILD ==="
+          free -h
+          make android release ninja ccache 2>&1 | tee ../blender-build.log
+
+      - name: Assemble Android APK
+        working-directory: blender-src
+        shell: bash
+        run: |
+          set -o pipefail
+          cd ../build_android_release
+          ninja -j2 gradle_assemble 2>&1 | tee ../gradle-assemble.log
+          echo "=== APK OUTPUTS ==="
+          find . -type f -name '*.apk' -print
+
+      - name: Upload APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-Android-ARM64-APK
+          path: build_android_release/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report final runner resources
+        if: always()
+        shell: bash
+        run: |
+          echo "=== FINAL DISK ==="
+          df -h /
+          echo "=== FINAL MEMORY ==="
+          free -h
+          echo "=== APK FILES ==="
+          find build_android_release -type f -name '*.apk' -exec ls -lh {} \; 2>/dev/null || true
